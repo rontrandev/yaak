@@ -1,0 +1,63 @@
+name: Build macOS Apple Silicon
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 360
+    env:
+      SKIP_WASM_BUILD: "1"
+      YAAK_TARGET_ARCH: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version: "24"
+          cache: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - run: vp install
+
+      - name: Set application version
+        run: npm run replace-version
+        env:
+          YAAK_VERSION: ${{ github.event.release.tag_name }}
+
+      - name: Build unsigned DMG
+        run: >-
+          npm run client:build --
+          --target aarch64-apple-darwin
+          --bundles dmg
+          --no-sign
+          --config '{"bundle":{"active":true,"targets":["dmg"],"macOS":{"minimumSystemVersion":"13.0"}}}'
+
+      - name: Attach DMG to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          dmgs=(target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          if [ "${#dmgs[@]}" -ne 1 ] || [ ! -f "${dmgs[0]}" ]; then
+            echo "Expected exactly one DMG" >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${dmgs[0]}" --clobber
